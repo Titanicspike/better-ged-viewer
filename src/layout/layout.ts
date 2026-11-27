@@ -21,6 +21,25 @@ export const COLLAPSE_SPLIT_DISTANCE = 2400;
 
 export type NodeRole = 'blood' | 'spouse' | 'inlaw';
 
+/**
+ * What a direct-mode expansion reveals. `parents`: the person's parents.
+ * `siblings`: their siblings and the siblings' spouses. `children`: their own
+ * spouses, their children, and the children's spouses.
+ */
+export type ExpandKind = 'parents' | 'siblings' | 'children';
+export const EXPAND_KINDS: readonly ExpandKind[] = ['parents', 'siblings', 'children'];
+
+export interface DirectExpansion {
+  id: string;
+  kind: ExpandKind;
+}
+
+export interface ExpandChip {
+  kind: ExpandKind;
+  /** the user expanded this kind for this person — the chip collapses it */
+  expanded: boolean;
+}
+
 export interface PlacedNode {
   /** personId for the primary occurrence, `${personId}~gN` for ghost duplicates */
   key: string;
@@ -32,9 +51,14 @@ export interface PlacedNode {
   gen: number;
   band: number;
   role: NodeRole;
-  /** shows an expand/collapse chip: a spouse with a hidden family of origin (full mode), or anyone with hidden immediate family (direct mode) */
+  /** full mode: shows an expand/collapse chip — a spouse with a hidden family of origin */
   expandable: boolean;
   expanded: boolean;
+  /**
+   * direct mode: one toggle per relative kind (parents / siblings / children)
+   * that this person can reveal or hide. Absent or empty when there is none.
+   */
+  expandChips?: ExpandChip[];
   ghost: boolean;
   /** all visual occurrences of this person, in cycle order (set when > 1) */
   dupKeys?: string[];
@@ -91,11 +115,12 @@ export interface LayoutInput {
   graph: Graph;
   focusId: string;
   /**
-   * person ids expanded by the user, in expansion order: in `full` mode
-   * spouses whose family of origin is shown, in `direct` mode anyone whose
-   * immediate family is shown. Unused by the line modes.
+   * `full` mode only: spouses whose family of origin is shown, in expansion
+   * order.
    */
   expandedIds: readonly string[];
+  /** `direct` mode only: which kinds of relatives each person has revealed. */
+  directExpansions?: readonly DirectExpansion[];
   mode?: ExpandMode;
   /** line modes only: also show the spouses of the people on the line */
   lineSpouses?: boolean;
@@ -147,6 +172,8 @@ export function computeLayout(input: LayoutInput): LayoutResult {
 
   let nextBand = 1;
   const expandedSet = new Set<string>();
+  /** direct mode: kinds of relatives each person has revealed (the focus: all) */
+  const directKinds = new Map<string, Set<ExpandKind>>();
 
   if (lineSex) {
     // Descent through same-sex links only — the classic patriline/matriline
@@ -205,28 +232,51 @@ export function computeLayout(input: LayoutInput): LayoutResult {
         roleOf.set(id, role);
       }
     };
-    const addImmediate = (id: string) => {
+    const reveal = (id: string, kind: ExpandKind) => {
       // relatives of the focus's kin stay blood; relatives revealed through a
       // spouse are in-laws
       const kin: NodeRole = roleOf.get(id) === 'blood' ? 'blood' : 'inlaw';
-      for (const p of parentsOf(g, id)) addPerson(p, kin);
-      for (const s of spousesOf(g, id)) addPerson(s, 'spouse');
-      for (const sib of siblingsOf(g, id)) {
-        addPerson(sib, kin);
-        for (const s of spousesOf(g, sib)) addPerson(s, 'spouse');
+      if (kind === 'parents') {
+        for (const p of parentsOf(g, id)) addPerson(p, kin);
+      } else if (kind === 'siblings') {
+        for (const sib of siblingsOf(g, id)) {
+          addPerson(sib, kin);
+          for (const s of spousesOf(g, sib)) addPerson(s, 'spouse');
+        }
+      } else {
+        for (const s of spousesOf(g, id)) addPerson(s, 'spouse');
+        for (const c of childrenOf(g, id)) {
+          addPerson(c, kin);
+          for (const s of spousesOf(g, c)) addPerson(s, 'spouse');
+        }
       }
-      for (const c of childrenOf(g, id)) {
-        addPerson(c, kin);
-        for (const s of spousesOf(g, c)) addPerson(s, 'spouse');
-      }
+      let kinds = directKinds.get(id);
+      if (!kinds) directKinds.set(id, (kinds = new Set()));
+      kinds.add(kind);
     };
     addPerson(focusId, 'blood');
     expandedSet.add(focusId);
-    addImmediate(focusId);
-    for (const id of input.expandedIds) {
-      if (!bandOf.has(id) || expandedSet.has(id)) continue; // stale or duplicate
-      expandedSet.add(id);
-      addImmediate(id);
+    for (const kind of EXPAND_KINDS) reveal(focusId, kind);
+    // Apply expansions until nothing changes: an expansion of someone who is
+    // only reachable through a *later* expansion still takes effect, and ones
+    // whose person is not shown at all (stale) are ignored.
+    let pending = (input.directExpansions ?? []).filter(
+      (e) => !directKinds.get(e.id)?.has(e.kind),
+    );
+    for (let progress = true; progress && pending.length > 0; ) {
+      progress = false;
+      const rest: DirectExpansion[] = [];
+      for (const e of pending) {
+        if (directKinds.get(e.id)?.has(e.kind)) continue; // duplicate
+        if (!bandOf.has(e.id)) {
+          rest.push(e);
+          continue;
+        }
+        reveal(e.id, e.kind);
+        expandedSet.add(e.id);
+        progress = true;
+      }
+      pending = rest;
     }
   } else {
     const blood = bloodRelatives(g, focusId);
@@ -274,7 +324,7 @@ export function computeLayout(input: LayoutInput): LayoutResult {
   }
 
   if (input.traditionalTree) {
-    return traditionalLayout(input, bandOf, roleOf, expandedSet);
+    return traditionalLayout(input, bandOf, roleOf, expandedSet, directKinds);
   }
 
   // ---- 1b. Pedigree positions of ancestors --------------------------------
@@ -965,23 +1015,13 @@ export function computeLayout(input: LayoutInput): LayoutResult {
     childrenOf(g, id).some((c) => !bandOf.has(c)) ||
     spousesOf(g, id).some((s) => !bandOf.has(s));
 
-  // direct mode: anyone whose immediate family isn't fully shown gets a "+";
-  // already-expanded people stay togglable for collapse (except the focus,
-  // whose immediate family is always shown)
-  const hidden = (id: string) => !bandOf.has(id);
-  const hasHiddenImmediate = (id: string): boolean =>
-    parentsOf(g, id).some(hidden) ||
-    spousesOf(g, id).some(hidden) ||
-    siblingsOf(g, id).some((sib) => hidden(sib) || spousesOf(g, sib).some(hidden)) ||
-    childrenOf(g, id).some((c) => hidden(c) || spousesOf(g, c).some(hidden));
   // closed modes (lines, pedigree) are exactly what they say they are, so
-  // nothing is expandable
+  // nothing is expandable; direct mode uses per-kind chips instead
   const isExpandable = (id: string, role: NodeRole): boolean => {
-    if (isClosedMode(mode)) return false;
-    return mode === 'direct'
-      ? (expandedSet.has(id) && id !== focusId) || hasHiddenImmediate(id)
-      : role === 'spouse' && (expandedSet.has(id) || hasHiddenFamily(id));
+    if (isClosedMode(mode) || mode === 'direct') return false;
+    return role === 'spouse' && (expandedSet.has(id) || hasHiddenFamily(id));
   };
+  const shown = (id: string) => bandOf.has(id);
 
   for (const n of work.values()) {
     const node: PlacedNode = {
@@ -995,7 +1035,10 @@ export function computeLayout(input: LayoutInput): LayoutResult {
       band: n.band,
       role: n.role,
       expandable: isExpandable(n.id, n.role),
-      expanded: expandedSet.has(n.id) && n.id !== focusId,
+      expanded: mode !== 'direct' && expandedSet.has(n.id) && n.id !== focusId,
+      expandChips: mode === 'direct' && n.id !== focusId
+        ? directChips(g, n.id, shown, directKinds.get(n.id))
+        : undefined,
       ghost: false,
       pathCount: collapse.get(n.id),
     };
@@ -1061,6 +1104,7 @@ export function computeLayout(input: LayoutInput): LayoutResult {
         ghost: true,
         expandable: false,
         expanded: false,
+        expandChips: undefined,
         pathCount,
       };
       nodes.set(key, ghost);
@@ -1356,6 +1400,31 @@ function findFreeX(row: PlacedNode[], desired: number, width: number): number {
   return desired;
 }
 
+/**
+ * Direct-mode chips for one person: a kind gets a chip when the person has
+ * expanded it (so it can be collapsed) or when it would reveal someone hidden.
+ */
+export function directChips(
+  g: Graph,
+  id: string,
+  shown: (id: string) => boolean,
+  expandedKinds: ReadonlySet<ExpandKind> | undefined,
+): ExpandChip[] | undefined {
+  const hidden = (pid: string) => !shown(pid);
+  const withSpouses = (pid: string) => hidden(pid) || spousesOf(g, pid).some(hidden);
+  const hasHidden: Record<ExpandKind, () => boolean> = {
+    parents: () => parentsOf(g, id).some(hidden),
+    siblings: () => siblingsOf(g, id).some(withSpouses),
+    children: () => spousesOf(g, id).some(hidden) || childrenOf(g, id).some(withSpouses),
+  };
+  const chips: ExpandChip[] = [];
+  for (const kind of EXPAND_KINDS) {
+    const expanded = expandedKinds?.has(kind) ?? false;
+    if (expanded || hasHidden[kind]()) chips.push({ kind, expanded });
+  }
+  return chips.length > 0 ? chips : undefined;
+}
+
 /** Unfold the visible person/family graph into a tree of family occurrences.
  * Shared parent families are split at their child branches; relatives already
  * attached elsewhere get another card. Only the first occurrence continues
@@ -1366,6 +1435,7 @@ function traditionalLayout(
   visible: Map<string, number>,
   roles: Map<string, NodeRole>,
   expanded: Set<string>,
+  directKinds: Map<string, Set<ExpandKind>>,
 ): LayoutResult {
   const { graph, focusId } = input;
   const unfolded: Graph = { ...graph, persons: new Map(), families: new Map() };
@@ -1439,8 +1509,10 @@ function traditionalLayout(
         partners: attach(family.partners, false), children: attach(family.children, true) });
     }
   }
+  // the unfolded graph holds only visible people, so expanding everyone in
+  // every direction lays out exactly that set
   const result = computeLayout({ graph: unfolded, focusId: root, mode: pedigreeOnly ? 'ancestors' : 'direct',
-    expandedIds: queue });
+    expandedIds: [], directExpansions: queue.flatMap((id) => EXPAND_KINDS.map((kind) => ({ id, kind }))) });
   const keysByPerson = new Map<string, string[]>();
   // Preserve the primary key expected by focus/selection navigation.
   const displayKeys = new Map<string, string>();
@@ -1459,16 +1531,15 @@ function traditionalLayout(
     n.role = roles.get(id) ?? 'blood';
     n.band = visible.get(id) ?? 0;
     n.ghost = false;
-    n.expanded = expanded.has(id) && id !== focusId;
+    const direct = input.mode === 'direct';
+    n.expanded = !direct && expanded.has(id) && id !== focusId;
     const hidden = (pid: string) => !visible.has(pid);
-    n.expandable = !isClosedMode(input.mode ?? 'full') && (
-      (input.mode === 'direct'
-        ? n.expanded || parentsOf(graph, id).some(hidden) || spousesOf(graph, id).some(hidden) ||
-          siblingsOf(graph, id).some((sib) => hidden(sib) || spousesOf(graph, sib).some(hidden)) ||
-          childrenOf(graph, id).some((c) => hidden(c) || spousesOf(graph, c).some(hidden))
-        : n.role === 'spouse' && (n.expanded || parentsOf(graph, id).some(hidden) ||
-          spousesOf(graph, id).some(hidden) || childrenOf(graph, id).some(hidden)))
-    );
+    n.expandable = !isClosedMode(input.mode ?? 'full') && !direct &&
+      n.role === 'spouse' && (n.expanded || parentsOf(graph, id).some(hidden) ||
+        spousesOf(graph, id).some(hidden) || childrenOf(graph, id).some(hidden));
+    n.expandChips = direct && id !== focusId
+      ? directChips(graph, id, (pid) => visible.has(pid), directKinds.get(id))
+      : undefined;
     const keys = keysByPerson.get(id)!;
     n.dupKeys = keys.length > 1 ? keys : undefined;
     n.pathCount = undefined;

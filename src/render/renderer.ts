@@ -9,7 +9,15 @@ import {
 import RBush from 'rbush';
 import { select, type Selection } from 'd3-selection';
 import { zoom, zoomIdentity, type D3ZoomEvent, type ZoomBehavior } from 'd3-zoom';
-import { CARD_H, CARD_W, type LayoutEdge, type LayoutResult, type PlacedNode } from '../layout/layout';
+import {
+  CARD_H,
+  CARD_W,
+  EXPAND_KINDS,
+  type ExpandKind,
+  type LayoutEdge,
+  type LayoutResult,
+  type PlacedNode,
+} from '../layout/layout';
 import { initialsOf, isEastAsianName } from '../gedcom/names';
 import type { Graph } from '../types';
 import type { Theme } from '../store';
@@ -31,6 +39,30 @@ interface EdgeEntry {
 }
 
 type Tier = 0 | 1 | 2;
+
+// Direct-mode expand chips: a fixed slot per kind along the card's bottom
+// edge, so each chip's position says what it reveals.
+const DIR_CHIP_W = 42;
+const DIR_CHIP_H = 22;
+const DIR_CHIP_GAP = 6;
+const DIR_CHIP_ICON: Record<ExpandKind, string> = { parents: '↑', siblings: '↔', children: '↓' };
+const DIR_CHIP_LABEL: Record<ExpandKind, string> = {
+  parents: 'parents',
+  siblings: 'siblings',
+  children: 'spouses & children',
+};
+function dirChipCenter(kind: ExpandKind, h: number): { x: number; y: number } {
+  const slot = EXPAND_KINDS.indexOf(kind) - 1; // -1, 0, 1
+  return { x: slot * (DIR_CHIP_W + DIR_CHIP_GAP), y: h / 2 - DIR_CHIP_H / 2 - 8 };
+}
+
+type HitPart = 'body' | 'expand' | 'dup';
+interface Hit {
+  node: PlacedNode;
+  part: HitPart;
+  /** direct mode: which relatives the clicked expand chip toggles */
+  kind?: ExpandKind;
+}
 
 interface DotVisual {
   tier: 0;
@@ -54,6 +86,8 @@ interface CardVisual {
   chips: Graphics;
   chipText: Text;
   expandText: Text;
+  /** direct-mode chip labels, one per EXPAND_KINDS slot */
+  dirTexts: Text[];
 }
 type Visual = DotVisual | RectVisual | CardVisual;
 
@@ -116,7 +150,7 @@ const CAMERA_MS = 400;
 
 export interface RendererCallbacks {
   onSelect: (personId: string | null) => void;
-  onToggleExpand: (personId: string) => void;
+  onToggleExpand: (personId: string, kind?: ExpandKind) => void;
 }
 
 interface CameraAnim {
@@ -375,6 +409,19 @@ export class TreeRenderer {
       }
     }
 
+    // visuals already on screen were drawn from the previous layout: redraw
+    // them, so per-node state (expand chips, duplicates) reflects this one —
+    // otherwise a just-clicked "+" keeps showing "+" until it scrolls away
+    for (const [key, v] of this.active) {
+      const node = layout?.byKey.get(key);
+      if (node) {
+        this.configure(v, node);
+      } else {
+        this.release(v);
+        this.active.delete(key);
+      }
+    }
+
     this.lastQuery = null;
     this.needsRefresh = true;
     this.requestFrame();
@@ -521,7 +568,7 @@ export class TreeRenderer {
     }
     const { node, part } = hit;
     if (part === 'expand') {
-      this.callbacks.onToggleExpand(node.personId);
+      this.callbacks.onToggleExpand(node.personId, hit.kind);
     } else if (part === 'dup' && node.dupKeys && node.dupKeys.length > 1) {
       const i = node.dupKeys.indexOf(node.key);
       const next = node.dupKeys[(i + 1) % node.dupKeys.length];
@@ -539,12 +586,18 @@ export class TreeRenderer {
       this.hoverPending = false;
       if (this.destroyed || !this.app) return;
       const hit = this.hitAt(ev.offsetX, ev.offsetY);
-      (this.app.canvas as HTMLCanvasElement).style.cursor = hit ? 'pointer' : 'grab';
+      const canvas = this.app.canvas as HTMLCanvasElement;
+      canvas.style.cursor = hit ? 'pointer' : 'grab';
+      // native tooltip naming what a direct-mode chip does
+      const tip = hit?.part === 'expand' && hit.kind
+        ? `${hit.node.expandChips?.find((c) => c.kind === hit.kind)?.expanded ? 'Hide' : 'Show'} ${DIR_CHIP_LABEL[hit.kind]}`
+        : '';
+      if (canvas.title !== tip) canvas.title = tip;
     });
   };
 
   /** Click hit-test via the spatial index — no Pixi interaction tree involved. */
-  hitAt(sx: number, sy: number): { node: PlacedNode; part: 'body' | 'expand' | 'dup' } | null {
+  hitAt(sx: number, sy: number): Hit | null {
     if (!this.layout) return null;
     const t = this.transform;
     const wx = (sx - t.x) / t.k;
@@ -557,6 +610,13 @@ export class TreeRenderer {
     if (this.tier === 2) {
       const lx = wx - node.x;
       const ly = wy - node.y;
+      // direct-mode chips: a row along the bottom edge
+      for (const chip of node.expandChips ?? []) {
+        const c = dirChipCenter(chip.kind, node.h);
+        if (Math.abs(lx - c.x) <= DIR_CHIP_W / 2 + 2 && Math.abs(ly - c.y) <= DIR_CHIP_H / 2 + 2) {
+          return { node, part: 'expand', kind: chip.kind };
+        }
+      }
       // expand chip: bottom-right corner
       if (node.expandable) {
         const ex = node.w / 2 - 18;
@@ -730,8 +790,16 @@ export class TreeRenderer {
       style: { fontFamily: 'Segoe UI, system-ui, sans-serif', fontSize: 18, fontWeight: '700', fill: 0xffffff },
     });
     expandText.anchor.set(0.5);
-    root.addChild(bg, initials, name, surname, dates, chips, chipText, expandText);
-    return { tier: 2, root, bg, name, surname, dates, initials, chips, chipText, expandText };
+    const dirTexts = EXPAND_KINDS.map(() => {
+      const t = new Text({
+        text: '',
+        style: { fontFamily: 'Segoe UI, system-ui, sans-serif', fontSize: 15, fontWeight: '700', fill: 0xffffff },
+      });
+      t.anchor.set(0.5);
+      return t;
+    });
+    root.addChild(bg, initials, name, surname, dates, chips, chipText, expandText, ...dirTexts);
+    return { tier: 2, root, bg, name, surname, dates, initials, chips, chipText, expandText, dirTexts };
   }
 
   private sexColor(personId: string): number {
@@ -790,6 +858,7 @@ export class TreeRenderer {
     v.dates.resolution = this.textRes;
     v.chipText.resolution = this.textRes;
     v.expandText.resolution = this.textRes;
+    for (const t of v.dirTexts) t.resolution = this.textRes;
 
     v.initials.text = initialsOf(person?.given, person?.surname);
     v.initials.style.fill = accent;
@@ -832,6 +901,19 @@ export class TreeRenderer {
       v.chips.circle(ex, ey, 11).fill({ color: accent, alpha: node.expanded ? 1 : 0.85 });
       v.expandText.text = node.expanded ? '–' : '+';
       v.expandText.position.set(ex, ey - 1);
+    }
+    for (const t of v.dirTexts) t.text = '';
+    for (const chip of node.expandChips ?? []) {
+      // collapsed: outlined, accent text; expanded: filled, so the state
+      // reads at a glance and always flips on click
+      const c = dirChipCenter(chip.kind, h);
+      const rect = v.chips.roundRect(c.x - DIR_CHIP_W / 2, c.y - DIR_CHIP_H / 2, DIR_CHIP_W, DIR_CHIP_H, DIR_CHIP_H / 2);
+      if (chip.expanded) rect.fill(accent);
+      else rect.fill(pal.card).stroke({ width: 1.5, color: accent });
+      const t = v.dirTexts[EXPAND_KINDS.indexOf(chip.kind)];
+      t.text = `${DIR_CHIP_ICON[chip.kind]} ${chip.expanded ? '–' : '+'}`;
+      t.style.fill = chip.expanded ? 0xffffff : accent;
+      t.position.set(c.x, c.y - 1);
     }
     const dupCount = node.dupKeys && node.dupKeys.length > 1 ? node.dupKeys.length : 0;
     const pathCount = node.pathCount ?? 0;

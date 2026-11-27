@@ -25,7 +25,7 @@ export function CanvasStage() {
     let renderer: TreeRenderer | null = null;
     TreeRenderer.create(hostRef.current!, {
       onSelect: (id) => useStore.getState().select(id),
-      onToggleExpand: (id) => useStore.getState().toggleExpand(id),
+      onToggleExpand: (id, kind) => useStore.getState().toggleExpand(id, kind),
     }).then((r) => {
       if (disposed) {
         r.destroy();

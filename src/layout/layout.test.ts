@@ -131,6 +131,11 @@ describe('computeLayout membership', () => {
 });
 
 describe('direct expand mode', () => {
+  const kinds = (layout: ReturnType<typeof computeLayout>, id: string) =>
+    (layout.byKey.get(id)!.expandChips ?? []).map((c) => `${c.kind}${c.expanded ? '-' : '+'}`);
+  const all = (id: string) =>
+    (['parents', 'siblings', 'children'] as const).map((kind) => ({ id, kind }));
+
   it('starts with the immediate family only', () => {
     const layout = computeLayout({ graph: g, focusId: 'FOCUS', expandedIds: [], mode: 'direct' });
     for (const id of ['FOCUS', 'DAD', 'MOM', 'SP', 'KID']) {
@@ -139,47 +144,92 @@ describe('direct expand mode', () => {
     for (const id of ['SF', 'SM', 'SGF', 'SGM', 'SUNCLE', 'SSIB', 'NIECE', 'STEPKID', 'EX']) {
       expect(layout.byKey.has(id), id).toBe(false);
     }
-    // SP has hidden parents, a hidden child, and a hidden partner; DAD and
-    // KID have their whole immediate family shown; the focus never has a chip
-    expect(layout.byKey.get('SP')!.expandable).toBe(true);
-    expect(layout.byKey.get('DAD')!.expandable).toBe(false);
-    expect(layout.byKey.get('KID')!.expandable).toBe(false);
-    expect(layout.byKey.get('FOCUS')!.expandable).toBe(false);
+    // SP has hidden parents (+ sibling) and a hidden partner and child; DAD
+    // and KID have their whole immediate family shown; the focus never has chips
+    expect(kinds(layout, 'SP')).toEqual(['parents+', 'siblings+', 'children+']);
+    expect(kinds(layout, 'DAD')).toEqual([]);
+    expect(kinds(layout, 'KID')).toEqual([]);
+    expect(kinds(layout, 'FOCUS')).toEqual([]);
+    for (const n of layout.nodes) expect(n.expandable, n.personId).toBe(false);
+  });
+
+  it('reveals only the requested kind of relative', () => {
+    const parents = computeLayout({
+      graph: g, focusId: 'FOCUS', expandedIds: [], mode: 'direct',
+      directExpansions: [{ id: 'SP', kind: 'parents' }],
+    });
+    expect(parents.byKey.has('SF')).toBe(true);
+    expect(parents.byKey.has('SM')).toBe(true);
+    for (const id of ['SSIB', 'EX', 'STEPKID']) expect(parents.byKey.has(id), id).toBe(false);
+    expect(kinds(parents, 'SP')).toEqual(['parents-', 'siblings+', 'children+']);
+
+    const siblings = computeLayout({
+      graph: g, focusId: 'FOCUS', expandedIds: [], mode: 'direct',
+      directExpansions: [{ id: 'SP', kind: 'siblings' }],
+    });
+    expect(siblings.byKey.has('SSIB')).toBe(true);
+    expect(siblings.byKey.has('SSP')).toBe(true);
+    for (const id of ['SF', 'SM', 'EX', 'STEPKID']) expect(siblings.byKey.has(id), id).toBe(false);
+
+    const children = computeLayout({
+      graph: g, focusId: 'FOCUS', expandedIds: [], mode: 'direct',
+      directExpansions: [{ id: 'SP', kind: 'children' }],
+    });
+    expect(children.byKey.has('EX')).toBe(true);
+    expect(children.byKey.has('STEPKID')).toBe(true);
+    for (const id of ['SF', 'SM', 'SSIB']) expect(children.byKey.has(id), id).toBe(false);
   });
 
   it('expands one step at a time, marking relatives-of-spouses as in-laws', () => {
-    const layout = computeLayout({ graph: g, focusId: 'FOCUS', expandedIds: ['SP'], mode: 'direct' });
-    // SP's parents, sibling (+ spouse), other partner, and step-child appear…
+    const layout = computeLayout({
+      graph: g, focusId: 'FOCUS', expandedIds: [], mode: 'direct', directExpansions: all('SP'),
+    });
     for (const id of ['SF', 'SM', 'SSIB', 'SSP', 'STEPKID', 'EX']) {
       expect(layout.byKey.has(id), id).toBe(true);
     }
-    // …but not the next ring out
     for (const id of ['SGF', 'SGM', 'SUNCLE', 'NIECE']) {
       expect(layout.byKey.has(id), id).toBe(false);
     }
     expect(layout.byKey.get('SF')!.role).toBe('inlaw');
     expect(layout.byKey.get('EX')!.role).toBe('spouse');
-    const sp = layout.byKey.get('SP')!;
-    expect(sp.expanded).toBe(true);
-    expect(sp.expandable).toBe(true); // stays togglable for collapse
-    // the new ring offers further steps where family is still hidden
-    expect(layout.byKey.get('SSIB')!.expandable).toBe(true); // hidden NIECE
-    expect(layout.byKey.get('SF')!.expandable).toBe(true); // hidden SGF/SGM/SUNCLE
-    expect(layout.byKey.get('EX')!.expandable).toBe(false); // everything shown
+    // every expanded kind stays togglable for collapse
+    expect(kinds(layout, 'SP')).toEqual(['parents-', 'siblings-', 'children-']);
+    expect(kinds(layout, 'SSIB')).toEqual(['children+']); // hidden NIECE
+    expect(kinds(layout, 'SF')).toEqual(['parents+', 'siblings+']); // SGF/SGM, SUNCLE
+    expect(kinds(layout, 'EX')).toEqual([]);
 
     const deeper = computeLayout({
-      graph: g,
-      focusId: 'FOCUS',
-      expandedIds: ['SP', 'SSIB'],
-      mode: 'direct',
+      graph: g, focusId: 'FOCUS', expandedIds: [], mode: 'direct',
+      directExpansions: [...all('SP'), { id: 'SSIB', kind: 'children' }],
     });
     expect(deeper.byKey.has('NIECE')).toBe(true);
   });
 
+  it('applies an expansion listed before the one that reveals its person', () => {
+    const layout = computeLayout({
+      graph: g, focusId: 'FOCUS', expandedIds: [], mode: 'direct',
+      directExpansions: [{ id: 'SSIB', kind: 'children' }, { id: 'SP', kind: 'siblings' }],
+    });
+    expect(layout.byKey.has('NIECE')).toBe(true);
+    expect(kinds(layout, 'SSIB')).toContain('children-');
+  });
+
   it('ignores stale expansions of people not currently shown', () => {
-    const layout = computeLayout({ graph: g, focusId: 'FOCUS', expandedIds: ['SSIB'], mode: 'direct' });
+    const layout = computeLayout({
+      graph: g, focusId: 'FOCUS', expandedIds: [], mode: 'direct',
+      directExpansions: [{ id: 'SSIB', kind: 'children' }],
+    });
     expect(layout.byKey.has('SSIB')).toBe(false);
     expect(layout.byKey.has('NIECE')).toBe(false);
+  });
+
+  it('gives traditional-tree cards the same chips', () => {
+    const layout = computeLayout({
+      graph: g, focusId: 'FOCUS', expandedIds: [], mode: 'direct', traditionalTree: true,
+      directExpansions: [{ id: 'SP', kind: 'parents' }],
+    });
+    expect(layout.byKey.has('SF')).toBe(true);
+    expect(kinds(layout, 'SP')).toEqual(['parents-', 'siblings+', 'children+']);
   });
 });
 

@@ -1,11 +1,18 @@
 import { create } from 'zustand';
 import type { Graph, ParseSummary, WorkerResponse } from './types';
 import { decodeGraph } from './gedcom/transfer';
-import { computeLayout, lineSexOf, type ExpandMode, type LayoutResult } from './layout/layout';
+import {
+  computeLayout,
+  lineSexOf,
+  type DirectExpansion,
+  type ExpandKind,
+  type ExpandMode,
+  type LayoutResult,
+} from './layout/layout';
 
 export type Theme = 'light' | 'dark';
 export type Phase = 'idle' | 'parsing' | 'ready';
-export type { ExpandMode };
+export type { ExpandKind, ExpandMode };
 export { lineSexOf };
 
 interface AppState {
@@ -25,7 +32,10 @@ interface AppState {
   sourceFile: Blob | null;
   focusId: string | null;
   selectedId: string | null;
+  /** full mode: spouses whose family of origin is shown */
   expandedIds: string[];
+  /** direct mode: which relatives each person has revealed */
+  directExpansions: DirectExpansion[];
   expandMode: ExpandMode;
   /** line modes only: whether the spouses of the people on the line are shown */
   lineSpouses: boolean;
@@ -43,7 +53,8 @@ interface AppState {
   openGedcomExport: (id: string) => void;
   closeGedcomExport: () => void;
   setFocus: (id: string) => void;
-  toggleExpand: (id: string) => void;
+  /** full mode toggles a spouse's family; direct mode needs the `kind` to toggle */
+  toggleExpand: (id: string, kind?: ExpandKind) => void;
   setExpandMode: (m: ExpandMode) => void;
   setLineSpouses: (v: boolean) => void;
   setTraditionalTree: (v: boolean) => void;
@@ -92,9 +103,12 @@ function buildLayout(
   mode: ExpandMode,
   lineSpouses: boolean,
   traditionalTree: boolean,
+  directExpansions: DirectExpansion[] = [],
 ) {
   const t0 = performance.now();
-  const layout = computeLayout({ graph, focusId, expandedIds, mode, lineSpouses, traditionalTree });
+  const layout = computeLayout({
+    graph, focusId, expandedIds, directExpansions, mode, lineSpouses, traditionalTree,
+  });
   return { layout, layoutMs: Math.round(performance.now() - t0) };
 }
 
@@ -151,6 +165,7 @@ export const useStore = create<AppState>((set, get) => {
               showSummary: true,
               focusId,
               expandedIds: [],
+              directExpansions: [],
               selectedId: null,
               expandMode,
               ...layoutInfo,
@@ -182,6 +197,7 @@ export const useStore = create<AppState>((set, get) => {
     focusId: null,
     selectedId: null,
     expandedIds: [],
+    directExpansions: [],
     expandMode: initialExpandMode(),
     lineSpouses: initialLineSpouses(),
     traditionalTree: (() => { try { return localStorage.getItem("kingraph-traditional-tree") === "1"; } catch { return false; } })(),
@@ -225,6 +241,7 @@ export const useStore = create<AppState>((set, get) => {
         focusId: null,
         selectedId: null,
         expandedIds: [],
+        directExpansions: [],
         layout: null,
         error: null,
       }),
@@ -246,16 +263,35 @@ export const useStore = create<AppState>((set, get) => {
     setFocus: (id) => {
       const { graph, expandMode, lineSpouses } = get();
       if (!graph || !graph.persons.has(id)) return;
-      set({ focusId: id, expandedIds: [], ...buildLayout(graph, id, [], expandMode, lineSpouses, get().traditionalTree) });
+      set({ focusId: id, expandedIds: [], directExpansions: [], ...buildLayout(graph, id, [], expandMode, lineSpouses, get().traditionalTree) });
     },
 
-    toggleExpand: (id) => {
-      const { graph, focusId, expandedIds, expandMode, lineSpouses } = get();
+    toggleExpand: (id, kind) => {
+      const { graph, focusId, expandedIds, directExpansions, expandMode, lineSpouses, traditionalTree } = get();
       if (!graph || !focusId) return;
+      if (expandMode === 'direct') {
+        if (!kind) return;
+        const has = directExpansions.some((e) => e.id === id && e.kind === kind);
+        let next = has
+          ? directExpansions.filter((e) => !(e.id === id && e.kind === kind))
+          : [...directExpansions, { id, kind }];
+        let built = buildLayout(graph, focusId, expandedIds, expandMode, lineSpouses, traditionalTree, next);
+        if (has) {
+          // drop expansions of people the collapse just hid, so they don't
+          // silently come back if those people are revealed again later
+          const pruned = next.filter((e) => built.layout.keysByPerson.has(e.id));
+          if (pruned.length !== next.length) {
+            next = pruned;
+            built = buildLayout(graph, focusId, expandedIds, expandMode, lineSpouses, traditionalTree, next);
+          }
+        }
+        set({ directExpansions: next, ...built });
+        return;
+      }
       const next = expandedIds.includes(id)
         ? expandedIds.filter((e) => e !== id)
         : [...expandedIds, id];
-      set({ expandedIds: next, ...buildLayout(graph, focusId, next, expandMode, lineSpouses, get().traditionalTree) });
+      set({ expandedIds: next, ...buildLayout(graph, focusId, next, expandMode, lineSpouses, traditionalTree) });
     },
 
     setExpandMode: (m) => {
@@ -267,9 +303,9 @@ export const useStore = create<AppState>((set, get) => {
       const { graph, focusId, lineSpouses } = get();
       // expansions mean different things per mode; start the new mode clean
       if (graph && focusId) {
-        set({ expandMode: m, expandedIds: [], ...buildLayout(graph, focusId, [], m, lineSpouses, get().traditionalTree) });
+        set({ expandMode: m, expandedIds: [], directExpansions: [], ...buildLayout(graph, focusId, [], m, lineSpouses, get().traditionalTree) });
       } else {
-        set({ expandMode: m, expandedIds: [] });
+        set({ expandMode: m, expandedIds: [], directExpansions: [] });
       }
     },
 
@@ -279,9 +315,9 @@ export const useStore = create<AppState>((set, get) => {
       } catch {
         // ignore
       }
-      const { graph, focusId, expandMode, expandedIds } = get();
+      const { graph, focusId, expandMode, expandedIds, directExpansions } = get();
       if (graph && focusId && lineSexOf(expandMode)) {
-        set({ lineSpouses: v, ...buildLayout(graph, focusId, expandedIds, expandMode, v, get().traditionalTree) });
+        set({ lineSpouses: v, ...buildLayout(graph, focusId, expandedIds, expandMode, v, get().traditionalTree, directExpansions) });
       } else {
         set({ lineSpouses: v });
       }
@@ -289,9 +325,9 @@ export const useStore = create<AppState>((set, get) => {
 
     setTraditionalTree: (v) => {
       try { localStorage.setItem('kingraph-traditional-tree', v ? '1' : '0'); } catch { /* ignore */ }
-      const { graph, focusId, expandedIds, expandMode, lineSpouses } = get();
+      const { graph, focusId, expandedIds, directExpansions, expandMode, lineSpouses } = get();
       set({ traditionalTree: v, ...(graph && focusId
-        ? buildLayout(graph, focusId, expandedIds, expandMode, lineSpouses, v) : {}) });
+        ? buildLayout(graph, focusId, expandedIds, expandMode, lineSpouses, v, directExpansions) : {}) });
     },
 
     select: (id) => set({ selectedId: id }),
