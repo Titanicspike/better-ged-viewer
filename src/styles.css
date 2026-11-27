@@ -670,3 +670,155 @@ body {
     min-height: 260px;
   }
 }
+
+/* ---------- GEDCOM subset export ---------- */
+.ged-tabs {
+  display: flex;
+  gap: 6px;
+  margin-bottom: 16px;
+}
+
+.ged-tabs .btn {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ged-search {
+  width: 100%;
+  font: inherit;
+  font-size: 13.5px;
+  padding: 7px 10px;
+  border: 1px solid var(--panel-border);
+  border-radius: 8px;
+  background: var(--panel);
+  color: var(--text);
+}
+
+.ged-search:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.ged-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.ged-search-results {
+  margin-top: 6px;
+  max-height: 300px;
+  overflow-y: auto;
+  border: 1px solid var(--panel-border);
+  border-radius: 8px;
+}
+
+.ged-included {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  border: 1px solid var(--panel-border);
+  border-radius: 10px;
+  background: var(--bg);
+}
+
+.ged-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 8px;
+  font-size: 13px;
+  border-bottom: 1px solid color-mix(in srgb, var(--panel-border) 50%, transparent);
+}
+
+.ged-row:last-child {
+  border-bottom: none;
+}
+
+.ged-row-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ged-search-results .ged-row.included .ged-row-name {
+  color: var(--accent);
+}
+
+.ged-row-actions {
+  display: flex;
+  gap: 3px;
+  flex-shrink: 0;
+  opacity: 0.55;
+}
+
+.ged-row:hover .ged-row-actions,
+.ged-row:focus-within .ged-row-actions {
+  opacity: 1;
+}
+
+.ged-mini {
+  font: inherit;
+  font-size: 11.5px;
+  line-height: 1;
+  padding: 4px 6px;
+  border: 1px solid var(--panel-border);
+  border-radius: 6px;
+  background: var(--panel);
+  color: var(--text);
+  cursor: pointer;
+}
+
+.ged-mini:hover {
+  border-color: var(--accent);
+}
+
+.ged-mini.remove:hover {
+  border-color: var(--error);
+  color: var(--error);
+}
+
+.ged-empty {
+  padding: 10px;
+  font-size: 13px;
+}
+
+.ged-modal .export-body {
+  grid-template-rows: minmax(0, 1fr);
+}
+
+@media (max-width: 760px) {
+  .ged-modal .export-body {
+    grid-template-rows: auto minmax(320px, 1fr);
+  }
+}
+
+.ged-search-results .ged-row {
+  flex-wrap: wrap;
+  row-gap: 3px;
+}
+
+.ged-search-results .ged-row-name {
+  flex-basis: 100%;
+  white-space: normal;
+}
+
+.ged-search-results .ged-row-actions {
+  margin-left: auto;
+}
+
+.btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+  pointer-events: none;
+}
+
+.ged-modal {
+  height: min(760px, calc(100dvh - 48px));
+  min-height: 0;
+}

@@ -18,6 +18,7 @@ export function DetailsPanel() {
   const setFocus = useStore((s) => s.setFocus);
   const toggleExpand = useStore((s) => s.toggleExpand);
   const openExport = useStore((s) => s.openExport);
+  const openGedcomExport = useStore((s) => s.openGedcomExport);
 
   const person = selectedId ? graph?.persons.get(selectedId) : undefined;
 
@@ -95,6 +96,13 @@ export function DetailsPanel() {
           title="Export this person's family as text to paste into an AI assistant"
         >
           Export for AI…
+        </button>
+        <button
+          className="btn"
+          onClick={() => openGedcomExport(person.id)}
+          title="Save this person's relatives, or people you pick, as a new GEDCOM file"
+        >
+          Export GEDCOM…
         </button>
       </section>
 

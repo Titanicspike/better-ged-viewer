@@ -15,6 +15,7 @@ export function TopBar() {
   const setTraditionalTree = useStore((s) => s.setTraditionalTree);
   const focusId = useStore((s) => s.focusId);
   const openExport = useStore((s) => s.openExport);
+  const openGedcomExport = useStore((s) => s.openGedcomExport);
   const fileRef = useRef<HTMLInputElement>(null);
   const lineSex = lineSexOf(expandMode);
 
@@ -97,6 +98,14 @@ export function TopBar() {
         title="Export the focus person's family as text to paste into an AI assistant"
       >
         Export text
+      </button>
+      <button
+        className="btn"
+        onClick={() => focusId && openGedcomExport(focusId)}
+        disabled={!focusId}
+        title="Save part of the tree (relatives of the focus person, or people you pick) as a new GEDCOM file"
+      >
+        Export GEDCOM
       </button>
       <button
         className="icon-btn"

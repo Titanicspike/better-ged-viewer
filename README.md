@@ -210,6 +210,26 @@ Details that keep the model from misreading the data:
   root's direct ancestors in the extract and an alphabetical name index with IDs and
   generations.
 
+### Export a GEDCOM subset
+
+**Export GEDCOM** in the top bar (for the focus person) or **Export GEDCOM…** in the
+details panel saves part of the tree as a new `.ged` file. People are chosen two ways:
+
+- **Relatives of** the root, with the same presets and scope controls as the text
+  export (generations of ancestors/descendants, spouses, siblings, extended family);
+- **Pick people**: search by name or ID and add people one at a time, or with all their
+  ancestors (+↑), all their descendants (+↓) or their spouses (+⚭). Editing any row in
+  the relatives list switches to pick mode starting from that selection.
+
+The export is lossless for everyone included: it works on the original file's text (the
+store keeps the loaded file as a `Blob`), not on the parsed graph, so each INDI record is
+copied line for line — custom tags, notes, media, LDS data and all. A family is kept when
+one of its partners is included or at least two of its children are; links to excluded
+people or dropped families (FAMC, FAMS, HUSB, WIFE, CHIL, ASSO…) are removed with their
+sub-lines; SOUR, NOTE, OBJE, REPO, SUBM and other records come along when anything kept
+refers to them. The header is kept with `CHAR` set to UTF-8, since that is what is
+written. Logic lives in `src/export/gedcomExport.ts`, with tests alongside.
+
 ### Pedigree collapse
 
 `detectPedigreeCollapse` counts distinct ancestral paths from the focus to each ancestor
